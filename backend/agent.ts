@@ -119,6 +119,7 @@ import { dispatchWebhook } from './webhook';
 import { createAgentSigner, Signer } from './signer';
 import { isPaused } from './kill_switch';
 import { taskContext, type AgentEvents } from './events';
+import { recordTask } from './replay';
 
 // Re-exported so existing importers (`server.ts`, tests) keep working after the
 // singleton moved to spending_tracker.ts.
@@ -1704,6 +1705,7 @@ export class PayFiAgent extends EventEmitter<AgentEvents> {
 
       let data: unknown;
     this.emit('task:started', { taskType: task.type, correlationId });
+    recordTask(correlationId, task); // no-op unless NODAL_RECORD_DIR is set
     const startMs = Date.now();
 
     taskLog.info({ taskType: task.type }, 'Running task');
