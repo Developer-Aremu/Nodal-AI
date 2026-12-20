@@ -120,6 +120,7 @@ import { createAgentSigner, Signer } from './signer';
 import { isPaused } from './kill_switch';
 import { taskContext, type AgentEvents } from './events';
 import { recordTask } from './replay';
+import { loadPlugins } from './tools/plugins';
 
 // Re-exported so existing importers (`server.ts`, tests) keep working after the
 // singleton moved to spending_tracker.ts.
@@ -958,6 +959,20 @@ export class PayFiAgent extends EventEmitter<AgentEvents> {
 
     for (const tool of createBuiltinTools(this.signer)) {
       this.registerTool(tool);
+    }
+
+    // Third-party nodal-tool-* plugins (allow-listed; see tools/plugins.ts). A
+    // value-moving plugin joins the set the approval gate uses.
+    for (const { packageName, tool } of loadPlugins(process.env, (name, err) =>
+      logger.error({ plugin: name, error: err.message }, 'Plugin not loaded')
+    )) {
+      try {
+        this.registerTool(tool);
+        if (tool.valueMoving) (VALUE_MOVING_TASK_TYPES as Set<TaskType>).add(tool.name);
+        logger.info({ plugin: packageName, tool: tool.name }, 'Plugin loaded');
+      } catch (err) {
+        logger.error({ plugin: packageName, error: (err as Error).message }, 'Plugin not loaded');
+      }
     }
 
     // ── Register event listeners — every registration is mirrored in destroy() ──
