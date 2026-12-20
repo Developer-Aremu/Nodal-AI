@@ -368,6 +368,11 @@ We are committed to providing a welcoming and inclusive environment for all cont
 
 ---
 
+## Reviewing
+
+What reviewers check, how to give feedback and the response-time goals are in
+[docs/community/reviewing.md](docs/community/reviewing.md).
+
 ## Triage and labels
 
 How issues are triaged, what each label means, and the stale-issue policy are
