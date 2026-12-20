@@ -368,6 +368,11 @@ We are committed to providing a welcoming and inclusive environment for all cont
 
 ---
 
+## Triage and labels
+
+How issues are triaged, what each label means, and the stale-issue policy are
+in [docs/community/triage.md](docs/community/triage.md).
+
 ## Questions?
 
 Ask in [Discussions](https://github.com/Nodal-stellar/Nodal-AI/discussions) under **Q&A**. Share what you built in **Show and tell**, and early ideas in **Ideas**. Use issues for bugs and concrete feature requests.
