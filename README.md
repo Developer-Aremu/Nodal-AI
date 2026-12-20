@@ -18,6 +18,13 @@ In the era of **PayFi**, payments are no longer just passive transfers they are 
 
 ---
 
+## Built with Nodal
+
+See what others have built, and add your own project, in the
+[showcase gallery](https://nodal-stellar.github.io/Nodal-AI/showcase).
+
+---
+
 ## Feature Status
 
 What's real and what's simulated. `stable` features are production-ready, `beta` features work but may still change, `experimental` features are early and testnet-first, and `simulated` features move no real funds and refuse to run with `STELLAR_NETWORK=mainnet`. This table is generated from [`docs/features.json`](./docs/features.json) and kept in sync by `tests/feature_status.test.ts`.
