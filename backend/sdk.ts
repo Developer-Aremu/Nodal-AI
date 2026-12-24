@@ -109,3 +109,11 @@ export type { AgentEnvelope, AgentTreasuryStatus, TreasuryDashboard } from './po
 export { createLogger, generateCorrelationId } from './utils/logger';
 
 export { toStroops, tryToStroops, stroopsToString, STROOPS_PER_UNIT } from './utils/amount';
+
+// ─── Agent protocols ──────────────────────────────────────────────────────────
+
+export { buildAgentCard, createA2ARouter, callA2AAgent, fetchAgentCard } from './a2a';
+export type { A2AServerOptions, A2ASkill, A2ACallResult, CallA2AOptions } from './a2a';
+
+export { payWithMandate, verifyMandates } from './ap2';
+export type { MandatePresentation, MandateTrust } from './ap2';

@@ -77,7 +77,7 @@ import {
   saveTrackedSpendingRecord,
 } from './persistence';
 import { getStorage } from './db/storage';
-import { toStroops, stroopsToString, STROOPS_PER_UNIT } from './utils/amount';
+import { toStroops, tryToStroops, stroopsToString, STROOPS_PER_UNIT } from './utils/amount';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 

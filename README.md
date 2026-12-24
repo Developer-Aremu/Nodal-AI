@@ -239,6 +239,16 @@ Schema changes are numbered SQL files in [`backend/db/migrations/`](./backend/db
 npm run db:prune
 ```
 
+### Playground
+
+Type a goal, approve the plan and watch the transaction land on testnet, with throwaway accounts:
+
+```bash
+cd apps/playground && npm install && npm start
+```
+
+See [`apps/playground/README.md`](./apps/playground/README.md).
+
 ### Visual Dashboard
 
 A web-based dashboard provides real-time monitoring and control of your Nodal agent:
