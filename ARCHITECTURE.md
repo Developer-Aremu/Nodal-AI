@@ -4,28 +4,32 @@ This document provides a deep dive into the architecture of Nodal AI, explaining
 
 ---
 
+## Interactive Architecture Diagram
+
+The diagram below shows how a request flows from an LLM tool call through the policy
+and spending-limit layer, the PayFiAgent orchestrator, individual tools, the signer,
+and finally on to Stellar / Soroban / x402.  Click any box to open the relevant source
+file or guide.
+
+<div align="center">
+
+![Nodal AI request-flow architecture diagram](./docs/public/architecture.svg)
+
+</div>
+
+> **Source file:** [`docs/public/architecture.svg`](./docs/public/architecture.svg)
+> — edit it directly to adjust colours, add nodes, or export for talks and social posts.
+
+---
+
 ## Directory Structure Rationale
 
 Nodal AI is structured into three clean pillars to isolate concerns, simplify development, and optimize security:
 
 ```text
-/
-├── backend/            # Pillar 1: Agent Orchestration (TypeScript/Node.js)
-│   ├── db/             # Local database layers / state tracking
-│   ├── tools/          # Individual agent tools (StellarPaymentTool, SorobanInvokeTool, X402PaymentTool)
-│   ├── types/          # Domain-specific type and schema validation definitions
-│   ├── agent.ts        # The main orchestrator class (PayFiAgent)
-│   ├── config.ts       # Secure configuration layer and environment schema validations
-│   └── rpc_client.ts   # Central network gateway with observability, retries, and simulation gates
-├── contracts/          # Pillar 2: Soroban Smart Contracts (Rust)
-│   └── escrow/         # Production-grade Soroban escrow contract (src/lib.rs, src/test.rs)
-└── tests/              # Pillar 3: Integration & E2E Tests (Vitest & TypeScript)
-    ├── payment.test.ts # Stellar native/asset payment verification tests
-    ├── x402.test.ts    # E2E x402 protocol integration tests
-    └── soroban_invoke.test.ts # Smart contract invocation tests
-```
 
-- **`backend/`** holds the "Agent Brain." Code here handles configuration parsing, validation, task dispatching, and cryptographic credentials signing without storing keys in memory properties.
+
+- **`backend/`** holds the "Agent Brain." Code here handles configuration parsing, validation, task dispatching, and cryptographic credential signing. The agent's signing keypair is derived once from `AGENT_SECRET_KEY` at startup — `config.agentKeypair()` returns that single cached `Keypair` instance — and tools that need to sign hold it as a `private keypair: Keypair` instance property. The keypair therefore does live in process memory for the lifetime of the process (rather than being re-derived per call); what is guaranteed is that it is never logged, serialized, or echoed into error messages (see `backend/utils/logger.ts` redaction rules).
 - **`contracts/`** defines the on-chain business logic using Soroban. Contracts are compiled into WebAssembly (`.wasm`) targets.
 - **`tests/`** ensures E2E compatibility by spinning up isolated transaction sequences and verifying agent interaction against mock or live network endpoints.
 
@@ -77,26 +81,31 @@ graph TD
 
 ## PayFiAgent Dispatch Flow
 
-The entry point for all agent tasks is `PayFiAgent.run(task)` inside [backend/agent.ts](file:///Users/owner/Documents/Code/drip/Nodal-AI/backend/agent.ts). The orchestrator handles task routing, enforces spending limits, and manages execution lifecycles:
+The entry point for all agent tasks is `PayFiAgent.run(task)` inside [backend/agent.ts](./backend/agent.ts). The orchestrator handles task routing, enforces spending limits, and manages execution lifecycles:
 
 ```
 [ Caller ] 
     │
     │  run(task)
     ▼
-[ PayFiAgent.run ] ────► [ assertWithinSpendingLimit ] 
-    │                         (Checks AGENT_SPENDING_LIMIT & MAINNET_SPENDING_CAP)
+[ PayFiAgent.run ]
     │
-    ├─► "stellar_payment" ──► StellarPaymentTool.execute()
-    ├─► "soroban_invoke"  ──► SorobanInvokeTool.execute()
-    └─► "x402_respond"    ──► X402PaymentTool.respond()
+    ▼
+[ tool registry ] ── tools.get(task.type) ──► AgentTool (or "Unknown task type")
+    │
+    ├─► tool.inputSchema.parse(payload)       (Zod validation before execute)
+    │
+    └─► tool.execute(input, ctx)
+            └─► ctx.assertWithinSpendingLimit(amount)   (payment tools)
+                  (Checks AGENT_SPENDING_LIMIT & MAINNET_SPENDING_CAP)
 ```
 
 1. **Task Request**: The caller calls `agent.run({ type, payload })`.
-2. **Spending Guard**: If the task involves a payment (`stellar_payment` or `x402_respond`), `assertWithinSpendingLimit(amount)` is called to verify that the value does not exceed the configured `AGENT_SPENDING_LIMIT` in [backend/config.ts](file:///Users/owner/Documents/Code/drip/Nodal-AI/backend/config.ts) or the global `MAINNET_SPENDING_CAP` (10,000 USDC/XLM).
-3. **Tool Delegation**: The agent delegates processing to the appropriate tool class instance (`paymentTool`, `sorobanTool`, or `x402Tool`).
-4. **Tool Execution**: The tool uses `config.agentKeypair()` to sign transaction envelopes and submits them via [backend/rpc_client.ts](file:///Users/owner/Documents/Code/drip/Nodal-AI/backend/rpc_client.ts).
-5. **Event Emission**: On completion or failure, the agent emits either `task:complete` or `task:failed` events.
+2. **Tool Lookup**: The agent looks `type` up in its tool registry — a map of [`AgentTool`](./backend/tools/AgentTool.ts)s keyed by name. Built-in tools are registered from the single array in [backend/tools/builtin.ts](./backend/tools/builtin.ts); third-party tools are added with `agent.registerTool()`. An unregistered type fails with `"Unknown task type: <value>"`.
+3. **Validation**: The payload is parsed with the tool's `inputSchema`, so the tool only ever receives validated input.
+4. **Spending Guard**: Payment tools (`stellar_payment`, `x402_respond`) call `ctx.assertWithinSpendingLimit(amount)` to verify that the value does not exceed the configured `AGENT_SPENDING_LIMIT` in [backend/config.ts](./backend/config.ts) or the global `MAINNET_SPENDING_CAP` (10,000 USDC/XLM).
+5. **Tool Execution**: The tool uses `config.agentKeypair()` to sign transaction envelopes and submits them via [backend/rpc_client.ts](./backend/rpc_client.ts).
+6. **Event Emission**: On completion or failure, the agent emits either `task:complete` or `task:failed` events.
 
 ---
 
@@ -126,12 +135,15 @@ sequenceDiagram
     PA->>MW: compose middleware chain → executeTask()
     MW->>PA: executeTask()
 
-    alt payment task (stellar_payment | x402_respond | batch_payment)
-        PA->>SC: assertWithinSpendingLimit(payload.amount)
-        SC-->>PA: pass or throw SpendingLimitError
+    PA->>PA: tools.get(type) → AgentTool (or throw "Unknown task type")
+    PA->>PA: tool.inputSchema.parse(payload)
+    PA->>T: tool.execute(input, ctx)
+
+    alt payment task (stellar_payment | x402_respond)
+        T->>SC: ctx.assertWithinSpendingLimit(input.amount)
+        SC-->>T: pass or throw SpendingLimitError
     end
 
-    PA->>T: tool.execute(payload) / tool.respond(payload) / tool.fetch()
     T->>N: loadAccount → build tx → [simulate] → sign → submit
     N-->>T: txHash / ledger / simulationResult
     T-->>PA: tool result
@@ -181,6 +193,7 @@ Every `TaskType` value accepted by `PayFiAgent.run()` is listed below, together 
 | `TaskType` | Tool class | Description |
 |---|---|---|
 | `stellar_payment` | `StellarPaymentTool` | Native XLM or custom Stellar asset payment via Horizon. Spending limit enforced before dispatch. |
+| `nano_payment` | `NanoPaymentTool` | Send a feeless Nano micro-payment (raw units). |
 | `soroban_invoke` | `SorobanInvokeTool` | Mutable Soroban smart contract invocation. Mandatory simulation gate before broadcast; `simulateOnly: true` for dry-run. |
 | `soroban_query` | `SorobanQueryTool` | Read-only Soroban contract state inspection. Always simulates, never broadcasts. |
 | `x402_respond` | `X402PaymentTool` | Respond to an x402 `402 Payment Required` challenge. Validates challenge schema, enforces spending limit, delegates payment to `StellarPaymentTool`, returns `X402PaymentProof`. |
@@ -198,7 +211,19 @@ Every `TaskType` value accepted by `PayFiAgent.run()` is listed below, together 
 | `sequence_number` | `SequenceNumberTool` | Fetch or bump the agent's current sequence number. |
 | `sponsored_account` | `SponsoredAccountTool` | Create a new Stellar account with sponsored reserves. |
 | `anchor_quote` | `AnchorQuoteTool` | Fetch an SEP-38 quote from an anchor for asset conversion. |
-| `inflation` | `InflationTool` | Set or query the account's inflation destination. |
+| `soroban_deploy` | `SorobanDeployTool` | Upload WASM bytecode and instantiate Soroban smart contracts. |
+| `swap` | `SwapTool` | Perform atomic DEX asset swaps via strict-send path payments. |
+| `account_history` | `AccountHistoryTool` | Fetch paginated payment transaction history for a Stellar account. |
+| `set_options` | `SetOptionsTool` | Manage account flags, thresholds, signers, and home domain via Stellar `setOptions` operation. |
+| `soroban_event_query` | `SorobanEventIndexerTool` | Query historical Soroban contract events by ledger range and topic filters. Read-only. |
+| `stellar_identity_auth` | `StellarIdentityTool` | Obtain an anchor JWT: SEP-0010 Web Auth for the agent account, or SEP-0045 Web Auth for a contract (`C…`) account, signing the contract's authorization entry through the `Signer`. |
+| `cross_border_payment` | `CrossBorderPaymentTool` | SEP-31 cross-border payment as the sending anchor (SEP-12 KYC, SEP-38 quote, SEP-31 transaction, on-chain payment with the anchor memo). |
+| `friendbot` | `FriendBotTool` | Request test account funding on testnet or futurenet via Friendbot. Not available on mainnet. |
+| `ledger_info` | `LedgerInfoTool` | Fetch the latest ledger sequence and protocol version from Soroban RPC. Cached for 6 seconds unless `forceRefresh: true`. Read-only. |
+| `network_status` | `NetworkStatusTool` | Check health and latency of the configured Horizon and Soroban RPC endpoints. Read-only. |
+| `offer_book` | `OfferBookTool` | Query the Stellar DEX order book for an asset pair and return bids, asks, and the top-of-book spread. Read-only. |
+| `soroban_storage` | `SorobanStorageTool` | Read a Soroban contract's storage entry (`persistent`, `temporary`, or `instance`) and return the decoded value. Read-only. |
+| `claimable_balance` | `ClaimableBalanceTool` | Create a Stellar claimable balance for one or more claimants, or claim one the agent is entitled to. Spending limit enforced on create. |
 
 ### Lifecycle Hooks
 
@@ -209,9 +234,26 @@ The following hooks fire in order around every task execution:
 3. **Middleware chain** — registered via `agent.use(fn)`. Runs in FIFO registration order; each middleware calls `next()` to continue. A middleware can short-circuit by returning a result without calling `next()`.
 4. **Spending limit guard** — called inside `executeTask()` for payment-bearing task types before the tool is invoked. Throws synchronously on violation.
 5. **Tool execution** — the matching tool's method is called with `task.payload`.
-6. **`task:complete` / `task:failed` event** — emitted on the `PayFiAgent` EventEmitter so external listeners can react without polling.
+6. **`task:complete` / `task:failed` event** — emitted on the `PayFiAgent` EventEmitter so external listeners can react without polling (see [Agent Events](#agent-events)).
 7. **`saveResult`** — persists the `AgentResult` (plus a `timestamp`) to the local DB via `backend/persistence.ts`.
 8. **`dispatchWebhook`** — fire-and-forget POST to `WEBHOOK_URL` (if configured) with the serialised `AgentResult`. Errors in webhook delivery are logged but do not affect the returned result.
+
+### Agent Events
+
+`PayFiAgent` is a typed `EventEmitter<AgentEvents>` (`backend/events.ts`). Every task-scoped payload carries `taskType` and `correlationId`.
+
+| Event | Payload | Emitted when |
+|---|---|---|
+| `task:queued` | `queueLength` | The agent is at capacity and the task joins the queue. |
+| `task:started` | — | A concurrency slot is taken and the task begins. |
+| `task:retry` | `attempt`, `maxRetries`, `error` | An RPC call failed with a retryable error and will be retried. |
+| `task:retry_exhausted` | `taskType`, `attempts` | A `StellarRPCError` ended the task after all retries. |
+| `tx:submitted` | `hash` | A transaction is sent to Horizon. |
+| `tx:confirmed` | `hash`, `ledger` | Horizon accepted the transaction into a ledger. |
+| `task:complete` / `task:failed` | `AgentResult` | The task finished. |
+| `error` | `Error` | Unhandled agent error. |
+
+A successful payment emits `task:started → tx:submitted → tx:confirmed → task:complete`. The `task:retry` and `tx:*` events come from `rpc_client.ts` through an `AsyncLocalStorage` task context, so they reach only the agent running that task.
 
 ### Error Serialisation
 
@@ -227,7 +269,7 @@ The resulting string is stored in `AgentResult.error` and forwarded verbatim to 
 
 ## The Mandatory Simulation Gate
 
-To prevent lost fees and broadcast failures, all Soroban contract transactions must pass through a simulation gate prior to network submission. This logic is centered in [backend/rpc_client.ts](file:///Users/owner/Documents/Code/drip/Nodal-AI/backend/rpc_client.ts) inside the `prepareSorobanTx` function:
+To prevent lost fees and broadcast failures, all Soroban contract transactions must pass through a simulation gate prior to network submission. This logic is centered in [backend/rpc_client.ts](./backend/rpc_client.ts) inside the `prepareSorobanTx` function:
 
 ```
 [ Transaction built with BASE_FEE ]
@@ -253,7 +295,7 @@ To prevent lost fees and broadcast failures, all Soroban contract transactions m
 
 ## Escrow Lifecycle State Machine
 
-The smart contract in [contracts/escrow/src/lib.rs](file:///Users/owner/Documents/Code/drip/Nodal-AI/contracts/escrow/src/lib.rs) manages locked token deposits and restricts access using a 3-state state machine:
+The smart contract in [contracts/escrow/src/lib.rs](./contracts/escrow/src/lib.rs) manages locked token deposits and restricts access using a 3-state state machine:
 
 ```
     [ Uninitialized ]
@@ -311,7 +353,7 @@ sequenceDiagram
 
 ## Tool Modules
 
-All tools live in `backend/tools/`. Each tool is a self-contained class responsible for one category of network interaction. The agent (`PayFiAgent`) instantiates tools in its constructor and dispatches to them from `run()`.
+All tools live in `backend/tools/`. Each tool is a self-contained class responsible for one category of network interaction. Each tool is exposed to the agent as an [`AgentTool`](./backend/tools/AgentTool.ts) — `{ name, description, inputSchema, valueMoving, execute }` — and `PayFiAgent` registers all built-ins from the single array returned by `createBuiltinTools()` in [backend/tools/builtin.ts](./backend/tools/builtin.ts).
 
 ### Existing Tools
 
@@ -322,8 +364,9 @@ All tools live in `backend/tools/`. Each tool is a self-contained class responsi
 **Purpose:** Native XLM or custom asset payment via Horizon.
 
 Key design decisions:
-- Validates input with `PaymentInputSchema` (Zod) before touching the network. Amount must be a positive Stellar decimal (up to 7 decimal places); destination must be a 56-char G-address; memo capped at 28 bytes.
-- Rejects self-payments: the destination cannot equal the agent's own public key.
+- Validates input with `PaymentInputSchema` (Zod) before touching the network. Amount must be a positive Stellar decimal (up to 7 decimal places); destination may be a G-address, a muxed M-address, or a federation address (`name*domain.com`, resolved by `resolveDestination()` in `backend/utils/destination.ts` and cached for 5 minutes); memo capped at 28 bytes. A memo the federation server requires is attached automatically, and supplying a second memo is rejected.
+- Rejects self-payments: the destination (or a muxed address's base account) cannot equal the agent's own public key.
+- The fee is bid from Horizon `fee_stats` by `estimateFee()` (`backend/fees.ts`: p50/p90/p99 for low/medium/high priority, capped by `MAX_FEE_STROOPS`). A submission rejected with `tx_insufficient_fee` is resubmitted once inside a fee bump at the high estimate.
 - Non-XLM payments require an `assetIssuer`. The tool throws immediately if one is missing rather than producing an ambiguous network error.
 - **Simulation exemption:** Horizon has no simulation endpoint. The tool validates the transaction envelope locally, then signs and submits directly. There is no Soroban-style simulation pass on this path. See [The Mandatory Simulation Gate](#the-mandatory-simulation-gate) for why Soroban tools require simulation but Horizon tools do not.
 - Auto-retries once on `tx_bad_seq` by reloading the account's sequence number and rebuilding the transaction.
@@ -387,7 +430,8 @@ Key design decisions:
 
 Key design decisions:
 - `sendAmount` is the exact amount the agent sends. `destMinAmount` is the minimum the recipient must receive; the transaction fails on-chain if DEX slippage causes the output to fall below this floor.
-- `path` is an optional array of intermediate assets. If omitted, Horizon attempts to find a path automatically.
+- `path` is an optional array of intermediate assets. If `path` or `destMinAmount` is omitted, the tool queries Horizon's strict-send paths endpoint and uses the path that delivers the most; an omitted `destMinAmount` is that quote less `maxSlippageBps` (integer 0–1000, default 50 = 0.5%).
+- `destination` accepts the same G-, M- and federation forms as `StellarPaymentTool`.
 - **Simulation exemption:** Horizon-only, same rationale as `StellarPaymentTool`. Signs and submits directly.
 - Auto-retries once on `tx_bad_seq`, matching the pattern used by `StellarPaymentTool`.
 - Returns `{ txHash, ledger }` on success.
@@ -451,12 +495,13 @@ Key design decisions:
 #### `BalanceCheckTool`
 
 **File:** `backend/tools/BalanceCheckTool.ts`  
+**Task type:** `balance_check`  
 **Purpose:** Query asset balances for any Stellar account (not just the agent's own).
 
 Key design decisions:
 - Accepts a `publicKey` parameter, making it useful for inspecting counterparty accounts before executing a payment.
 - Optional `assetCode` / `assetIssuer` filters narrow the response to a specific asset. Without filters, all balances are returned.
-- Read-only. No transaction is built or submitted. Not currently wired into the `run()` dispatch switch; intended for direct instantiation in utility scripts.
+- Read-only. No transaction is built or submitted. Fully wired into `PayFiAgent.run()` under the `balance_check` task type like other tools.
 
 ---
 
@@ -504,7 +549,7 @@ The mandatory simulation gate applies to **all Soroban (smart contract) tools**:
 | `MultiSigPaymentTool` | **Exempt** | Horizon Classic payment operation. |
 | `TrustlineTool` | **Exempt** | Horizon Classic `changeTrust` operation. |
 | `AccountInfoTool` | N/A | Read-only Horizon query, no transaction built. |
-| `BalanceCheckTool` | N/A | Read-only Horizon query, no transaction built. |
+| `BalanceCheckTool` | N/A | Read-only Horizon query, no transaction built. Dispatched via `run()`. |
 | `X402PaymentTool` | **Exempt** (delegates to `StellarPaymentTool`) | The underlying payment is a Horizon Classic operation. |
 
 **Why this matters for security:** The simulation gate is the primary mechanism preventing wasted fees and failed broadcasts for Soroban calls. A simulation failure surfaces contract-level errors (wrong argument types, insufficient authorization, state violations) in the agent before the transaction is signed or broadcast. Horizon tools do not have an equivalent endpoint — their pre-flight is limited to local envelope validation.
@@ -542,11 +587,12 @@ export type MyNewInput = z.infer<typeof MyNewInputSchema>;
 
 ```typescript
 export class MyNewTool {
-  private keypair: Keypair;
+  private signer: Signer;
   private networkPassphrase: string;
 
-  constructor(secretKey: string = config.agentKeypair().secret()) {
-    this.keypair = Keypair.fromSecret(secretKey);
+  // Tools receive a Signer (backend/signer.ts), never the secret key.
+  constructor(signer: Signer = createAgentSigner()) {
+    this.signer = signer;
     this.networkPassphrase = resolveNetworkPassphrase(config.STELLAR_NETWORK);
   }
 
@@ -557,7 +603,7 @@ export class MyNewTool {
     // 2. Pre-flight guards (e.g. self-payment check)
 
     // 3. Load account
-    const account = await loadAccount(this.keypair.publicKey());
+    const account = await loadAccount(this.signer.publicKey());
 
     // 4. Build transaction
     const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: this.networkPassphrase })
@@ -569,7 +615,7 @@ export class MyNewTool {
     // const preparedTx = await prepareSorobanTx(tx);
 
     // 6. Sign
-    tx.sign(this.keypair);
+    this.signer.signTransaction(tx);
 
     // 7. Submit
     const result = (await submitTransaction(tx)) as { hash: string; ledger: number };
@@ -583,43 +629,47 @@ export class MyNewTool {
 - Does it invoke a **Soroban contract**? → Call `prepareSorobanTx(tx)` before signing. This is mandatory, not optional.
 - Does it use a **Horizon Classic operation** (payment, changeTrust, pathPaymentStrictSend, feeBump, manageData, …)? → Skip `prepareSorobanTx`. Validate the envelope locally and submit directly.
 
-**5. Add a `TaskType` entry**
+**5. Add a `BuiltinTaskType` entry**
 
 In `backend/agent.ts`, add your new type to the union:
 
 ```typescript
-export type TaskType =
+export type BuiltinTaskType =
   | "stellar_payment"
   | "soroban_invoke"
   // ...
   | "my_new_task";   // ← add here
 ```
 
-**6. Wire the tool into `PayFiAgent`**
+**6. Register the tool in the built-in array**
 
-In `backend/agent.ts`:
+In `backend/tools/builtin.ts`, instantiate the tool and add one entry to the array returned by `createBuiltinTools()`. No other file needs to change — the agent validates the payload with `inputSchema` and calls `execute` with the parsed input:
 
 ```typescript
 // In the constructor:
-this.myNewTool = new MyNewTool(config.agentKeypair().secret());
+this.myNewTool = new MyNewTool(this.signer);
 
-// In the run() switch:
-case "my_new_task":
-  data = await this.myNewTool.execute(task.payload);
-  break;
+return [
+  // ...
+  defineTool({
+    name: "my_new_task",
+    description: "One line describing what the tool does.",
+    inputSchema: MyNewInputSchema,
+    valueMoving: true,
+    execute: (input) => myNewTool.execute(input),
+  }),
+];
 ```
 
 **7. Add a spending-limit guard if your tool moves value**
 
-If your tool accepts an `amount` field that moves funds, call `assertWithinSpendingLimit` in the `run()` case before delegating:
+If your tool accepts an `amount` field that moves funds, call `ctx.assertWithinSpendingLimit` before delegating:
 
 ```typescript
-case "my_new_task": {
-  const p = task.payload as Record<string, unknown>;
-  assertWithinSpendingLimit(p?.amount);
-  data = await this.myNewTool.execute(task.payload);
-  break;
-}
+execute: async (input, ctx) => {
+  ctx.assertWithinSpendingLimit(input.amount);
+  return myNewTool.execute(input);
+},
 ```
 
 **8. Write tests**
@@ -631,3 +681,42 @@ case "my_new_task": {
 **9. Update this document**
 
 Add an entry for your tool under [Existing Tools](#existing-tools) above, describing its purpose, key design decisions, and simulation gate status.
+
+### Registering a Third-Party Tool
+
+Tools that live outside this repository are registered on an agent instance with `registerTool()` — no fork of `backend/agent.ts` required. The payload is validated with the tool's `inputSchema` before `execute` runs, and the result flows through the same middleware, events, persistence, and webhooks as a built-in task.
+
+```typescript
+import { z } from "zod";
+import { PayFiAgent } from "./backend/agent";
+import type { AgentTool } from "./backend/tools/AgentTool";
+
+const PriceInputSchema = z.object({
+  base: z.string().min(1),
+  quote: z.string().min(1),
+});
+
+const priceOracleTool: AgentTool<z.infer<typeof PriceInputSchema>, { price: string }> = {
+  name: "price_oracle",
+  description: "Fetch the latest base/quote price from an external oracle.",
+  inputSchema: PriceInputSchema,
+  valueMoving: false,
+  async execute(input, ctx) {
+    ctx.logger.info({ base: input.base, quote: input.quote }, "Fetching oracle price");
+    const res = await fetch(`https://oracle.example.com/price/${input.base}/${input.quote}`);
+    return { price: (await res.json()).price };
+  },
+};
+
+const agent = new PayFiAgent();
+agent.registerTool(priceOracleTool);
+
+const result = await agent.run({
+  type: "price_oracle",
+  payload: { base: "XLM", quote: "USDC" },
+});
+```
+
+- `name` must be unique — registering a name that is already taken (including a built-in) throws.
+- Set `valueMoving: true` for tools that can move funds, and call `ctx.assertWithinSpendingLimit(amount)` inside `execute` so the agent's spending limits apply.
+- `agent.getTools()` returns every registered tool with its `name`, `description`, `inputSchema` and `valueMoving` flag — enough to describe the agent's capabilities to an LLM for function calling.

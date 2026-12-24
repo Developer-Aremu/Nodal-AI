@@ -4,6 +4,69 @@ Thank you for your interest in contributing to Nodal AI! This document outlines 
 
 ---
 
+## Stellar Wave & Drips Points
+
+Nodal AI participates in the **[Stellar Wave](https://stellar.org/wave)** programme — a developer contribution sprint where every merged PR on a labelled issue earns you **Drips points** that can be redeemed within the Stellar ecosystem.
+
+### What are Drips points?
+
+Drips points are contribution credits issued by the Stellar Development Foundation to reward open-source work. Points are tracked per-contributor and accumulated over each sprint cycle.
+
+### How to earn points
+
+1. **Find a Wave-eligible issue**: Browse the [Issues](https://github.com/Nodal-stellar/Nodal-AI/issues) tab and filter by `good first issue`, `help wanted`, or any issue carrying a `complexity: <score>` label.
+2. **Claim the issue**: Comment on it so maintainers can assign it to you and avoid duplicate work.
+3. **Submit a PR**: Reference the issue number (`Closes #<number>`) in your PR description. Follow the branch-naming and commit-message conventions below.
+4. **Get it merged**: Once your PR passes CI and review, it is merged and your Drips points are recorded.
+
+### Sprint cycle cadence
+
+Stellar Wave runs in **two-week sprints**. Issues labelled for the current sprint are prioritised for review. Check the project board or issue comments for the active sprint tag.
+
+### Finding Wave-eligible issues
+
+| Filter | What it means |
+|---|---|
+| `good first issue` | Well-scoped, low-complexity tasks ideal for new contributors |
+| `mentor-available` | A named maintainer will answer questions and review the PR (see [Mentored starter issues](#mentored-starter-issues)) |
+| `help wanted` | Explicitly open for community contributions |
+| `complexity: 100` | Small tasks (~1–2 h); earn **100 Drips points** on merge |
+| `complexity: 150` | Medium tasks (~3–4 h); earn **150 Drips points** on merge |
+| `complexity: 200` | Larger tasks (~5+ h); earn **200 Drips points** on merge |
+
+### Drips points table
+
+| Complexity Score | Estimated effort | Drips points awarded |
+|:-:|:-:|:-:|
+| 100 | ~1–2 hours | 100 |
+| 150 | ~3–4 hours | 150 |
+| 200 | ~5+ hours | 200 |
+
+Points are awarded **once per merged PR** on an issue carrying a `complexity` label. A single PR that closes multiple issues earns the sum of their individual scores.
+
+
+### Mentored starter issues
+
+Good first issues often get taken by experienced contributors or go stale. To keep a few open for newcomers, maintainers post a pinned **Starter issues** list in [Discussions](https://github.com/Nodal-stellar/Nodal-AI/discussions/categories/announcements) every Monday. It has 5–10 open, unassigned issues, each with a named mentor.
+
+**If you are new:** start from the pinned post. Take one starter issue at a time, and mention your mentor on the issue if you are stuck for more than a day. If you have already merged a few PRs here, please leave `mentor-available` issues to first-time contributors.
+
+**If you are a maintainer:**
+
+1. Pick issues that are open, unassigned and small (`complexity: 100`, sometimes `150`). Each one needs a clear "Files likely involved" list.
+2. Add the `good first issue` and `mentor-available` labels, then comment `Mentor: @your-handle` on the issue. You are offering to reply within two working days and to review the PR.
+3. Generate the post:
+
+   ```bash
+   scripts/starter_issues.sh > starter-issues.md   # optional: max issues, default 10
+   ```
+
+   The script lists only issues that carry both labels, have no assignee and have a `Mentor:` comment. If an issue has several `Mentor:` comments, the latest one wins.
+4. Create an **Announcements** discussion titled `Starter issues — week <YYYY-Www>` from the output. Pin it and unpin the previous week's post.
+5. If you can no longer mentor an issue, remove `mentor-available` or comment a new `Mentor:` line naming who takes over. Remove the label when the issue is assigned, so it drops out of the next post.
+
+---
+
 ## Stellar Wave Sprint Workflow
 
 We are actively participating in the **Stellar Wave** program! Here's how you can earn Drips points for your contributions:
@@ -12,6 +75,42 @@ We are actively participating in the **Stellar Wave** program! Here's how you ca
 2. **Claim the Issue**: Comment on the issue to let maintainers know you're working on it.
 3. **Submit a PR**: Follow the guidelines below and reference the issue in your PR.
 4. **Earn Drips Points**: Once your PR is merged, you'll be eligible for Drips points!
+
+If Nodal helps you, please ⭐ [the repo](https://github.com/Nodal-stellar/Nodal-AI). It's optional and has no effect on points or reviews.
+
+---
+
+## Your first PR in 5 minutes
+
+1. **Fork and clone** (needs the [GitHub CLI](https://cli.github.com/)):
+
+   ```bash
+   gh repo fork Nodal-stellar/Nodal-AI --clone && cd Nodal-AI
+   ```
+
+   Or skip local setup: [Open in GitHub Codespaces](https://codespaces.new/Nodal-stellar/Nodal-AI) (installs Node, Rust and the Stellar CLI for you).
+
+2. **Pick an issue:** browse the [good first issues](https://github.com/Nodal-stellar/Nodal-AI/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee) nobody has claimed, and comment "I'll take this".
+
+3. **Branch, install and change:**
+
+   ```bash
+   git checkout -b docs/<issue-number>-short-description
+   npm install --legacy-peer-deps
+   ```
+
+4. **Check your change:** `npm run test:ts` for code, `npm run docs:build` for docs, and `npm run format:check`.
+
+5. **Commit and push:**
+
+   ```bash
+   git commit -m "docs: short description"
+   git push -u origin HEAD
+   ```
+
+6. **Open the PR** from your fork. The [PR template](./.github/PULL_REQUEST_TEMPLATE.md) loads automatically; write `Closes #<issue-number>` in it.
+
+Review times are not guaranteed. If a maintainer hasn't replied after a week, leave a polite comment on the PR.
 
 ---
 
@@ -47,14 +146,26 @@ Examples:
 
 ---
 
+## Translations
+
+Translated quickstarts live in [`docs/i18n/`](./docs/i18n/) (fr, es, pt-BR, ha). The English [README](./README.md) is the source of truth. When you change the README's "Why Nodal AI?" or "Quick Start" sections, update the translations in the same PR, or open an issue listing the languages that are behind. Translations should be reviewed by a native speaker before merging.
+
+---
+
 ## Pull Request Checklist
 
 Before submitting your PR, make sure:
-- ✅ All tests pass (`npm run test` and `cargo test --manifest-path contracts/escrow/Cargo.toml`)
+- ✅ All tests pass (`npm run test:all` and `cargo test --manifest-path contracts/escrow/Cargo.toml`)
+- ✅ TypeScript compiles cleanly (`npm run build` and `tsc --noEmit`)
+- ✅ Linting passes (`npm run lint`)
+- ✅ No npm or Cargo vulnerabilities introduced (`npm run audit`)
+- ✅ All tests pass (`npm run test:all`, which runs `cargo test` for the escrow contract and the TypeScript suite)
 - ✅ TypeScript compiles cleanly (`tsc --noEmit`)
 - ✅ Linting passes (`npm run lint`)
+- ✅ Formatting passes (`npm run format:check`) — run `npm run format` to auto-fix
 - ✅ No secrets or private keys are in the diff
 - ✅ You've referenced the issue number in your PR description
+- ✅ Your branch is up to date with `main` (required by branch protection)
 
 ---
 
@@ -70,8 +181,9 @@ Before submitting your PR, make sure:
 
 3. **Make Your Changes**:
    - Follow the project structure in `README.md`
-   - Ensure all tests pass: `npm run test`
+   - Ensure all tests pass: `npm run test:all`
    - Run the linter: `npm run lint`
+   - Check formatting: `npm run format:check` (or `npm run format` to auto-fix)
    - For TypeScript changes, compile: `npm run build`
    - For Rust changes, test: `cargo test --manifest-path contracts/escrow/Cargo.toml`
 
@@ -84,6 +196,23 @@ Before submitting your PR, make sure:
    ```bash
    git push origin feat/<issue-number>-<description>
    ```
+
+### Snapshot Tests
+
+Vitest snapshot tests (e.g., `tests/__snapshots__/agent.test.ts.snap`) lock down the serialization contracts and payload shapes of `AgentResult` across tools to prevent breaking webhook consumers.
+
+When your changes intentionally alter an output shape:
+- Update snapshots intentionally using `npm run test:ts -- -u` or `npx vitest run -u <path-to-test>`.
+- Review the diff in `tests/__snapshots__/*.snap` to ensure all modified fields are intentional and backwards-compatible.
+- **Never update snapshots blindly** just to make tests pass; always commit the updated snapshots with your PR.
+
+### Mutation & Fuzz Testing
+
+Two optional quality tools go beyond the standard suite. Neither runs in CI by default — run them locally when you touch the code they target.
+
+**Mutation testing** (`npm run test:mutation`) runs [Stryker](https://stryker-mutator.io/) against the TypeScript suite using `stryker.config.mjs`. Stryker mutates your source (flipping comparisons, removing conditionals, altering return values) and re-runs the tests to see whether they catch the change. A surviving mutant means a test gap. This is most valuable on **validation-heavy code** — Zod schemas and payment math — where a subtly wrong boundary or arithmetic branch can slip past tests that only assert the happy path. Run it when you add or change validation rules, amount/limit calculations, or anything in the payment tools, and use the surviving-mutant report to add the missing assertions.
+
+**Fuzz testing** (`npm run test:fuzz`) runs the property-based tests under `tests/fuzz/` with Vitest. These feed randomized and edge-case inputs (malformed payloads, extreme amounts, boundary values) into the same validation and payment paths to surface crashes, unhandled rejections, and schema inputs that should be rejected but aren't. Run it when you change input schemas, parsing, or numeric handling, and add a fuzz case whenever you fix a bug that a random input could have caught.
 
 ---
 
@@ -104,40 +233,22 @@ The most common contribution to this repo is adding a new tool to the agent (e.g
 
 ## Automated Checks
 
-All pull requests are automatically validated by GitHub Actions. The CI workflow (`.github/workflows/ci.yml`) runs:
+All pull requests are automatically validated by GitHub Actions. The CI workflow (`.github/workflows/ci.yml`) runs the following jobs, **all of which are required status checks** on `main` (see Branch Protection Rules above):
 
-- **Build**: Compiles TypeScript with `npm run build`
-- **Lint**: Enforces code style with `npm run lint`
-- **Test**: Runs integration tests with `npm run test`
-- **Test Rust**: Validates Soroban contracts with `cargo test`
-- **Audit**: Checks for vulnerabilities in npm and Cargo dependencies
+| Job | Command | Requirement |
+|-----|---------|-------------|
+| **Build** | `npm run build` | TypeScript must compile with zero errors |
+| **Merge sanity** | `merge-sanity` job | No conflict markers, invalid JSON/TOML, or unparsable TypeScript |
+| **Lint** | `npm run lint` | ESLint must report zero errors |
+| **Test** | `npm run test:all` | All TypeScript and Rust tests must pass |
+| **Test Rust** | `cargo test` | Soroban contract tests must pass |
+| **Lint Rust** | `cargo clippy` + `cargo fmt --check` | No Clippy warnings or formatting issues |
+| **Audit npm** | `npm run audit` | No high or critical npm vulnerabilities |
+| **Audit Rust** | `cargo audit` | No Cargo dependency advisories |
 
-All jobs **must pass** before your PR can be merged.
+All jobs **must pass** before your PR can be merged. A PR with a failing `build` job (e.g. TypeScript type errors) cannot be merged regardless of approvals.
 
----
-
-## Test Conventions
-
-### Global timer and spy cleanup
-
-The file `tests/helpers/globalSetup.ts` is registered as a Vitest `setupFiles` entry in `vitest.config.ts`. It registers an `afterEach` hook that fires after **every** test in the suite:
-
-```typescript
-afterEach(() => {
-  vi.useRealTimers();    // restore real timers after every test
-  vi.restoreAllMocks();  // restore all spied/mocked functions
-});
-```
-
-**What this means for you when writing tests:**
-
-- You **do not** need to call `vi.useRealTimers()` or `vi.restoreAllMocks()` yourself in `afterEach` / `afterAll` — the global hook covers it.
-- You **may still** call `vi.useFakeTimers()` inside an individual test or `beforeEach` block whenever you need controlled time. The global hook will clean up after the test completes.
-- You **should not** add a bare `vi.useFakeTimers()` at the top level of a test file (outside a `beforeEach`) unless you also pair it with an explicit `afterEach(() => vi.useRealTimers())` — module-level calls run only once and can affect test ordering.
-
-**Why the hook exists:**
-
-Individual test files previously called `vi.useFakeTimers()` / `vi.restoreAllMocks()` inconsistently. When a file forgot to clean up, fake timer state leaked into the next file executed on the same worker thread, causing timing-sensitive tests (polling, retries, streams) to hang or behave non-deterministically. The global hook eliminates this class of flaky test.
+If you change dependencies, regenerate `package-lock.json` with Node 22 (`rm package-lock.json && npm install`) and commit it with `package.json`. The `merge-sanity` job fails if either file is not valid JSON.
 
 ---
 
@@ -164,27 +275,45 @@ git push --no-verify
 
 ## Branch Protection Rules
 
-Repository maintainers should enable the following branch protection rules on `main`:
+> **Maintainer task (issue #727):** The rules below **must** be active on `main` before any further PRs are merged. Recent merges (#712–#714) landed while `tsc --noEmit` was failing because branch protection was not enforced. The rules prevent this from happening again.
 
-1. **Require status checks to pass before merging**:
-   - ✅ Build (TypeScript)
-   - ✅ Lint
-   - ✅ Test (TypeScript)
-   - ✅ Test Rust Contracts
-   - ✅ Audit
+Repository maintainers must enable the following branch protection rules on `main`:
 
-2. **Dismiss stale pull request approvals when new commits are pushed**
+### Required status checks
 
-3. **Require a pull request review before merging** (recommended: 1 approval minimum)
+All of the following CI jobs **must** be added as required status checks and must pass before a PR can be merged:
 
-**To configure**:
+| CI job | Command | What it checks |
+|--------|---------|----------------|
+| `build` | `npm run build` | TypeScript compiles without errors (`tsc`) |
+| `merge-sanity` | `git grep` markers, JSON/TOML parse, `npx tsc --noEmit` | No conflict markers, invalid JSON/TOML, or unparsable TypeScript |
+| `lint` | `npm run lint` | ESLint passes for `backend/**/*.ts` and `tests/**/*.ts` |
+| `test` | `npm run test:all` | Full TypeScript + Rust test suites |
+| `test-rust` | `cargo test` | Soroban contract unit tests |
+| `lint-rust` | `cargo clippy` + `cargo fmt --check` | Rust code quality |
+| `audit-npm` | `npm run audit` | No high/critical npm vulnerabilities |
+| `audit-rust` | `cargo audit` | No Cargo dependency advisories |
+
+### Additional required rules
+
+- **Require branches to be up to date before merging** — a PR must include all commits on `main` before the merge button is enabled. This prevents a PR that passes CI on a stale base from landing while main has moved to a broken state.
+- **Require a pull request before merging** — direct pushes to `main` are blocked; all changes must go through a PR.
+- **Dismiss stale pull request approvals when new commits are pushed** — an approval on an old revision cannot satisfy the review requirement.
+- **Require at least 1 approving review** (recommended).
+
+### How to configure
+
 1. Go to **Settings** → **Branches** → **Branch protection rules**
-2. Create a rule for `main`
-3. Check:
-   - "Require a pull request before merging"
-   - "Require status checks to pass before merging"
-   - "Require branches to be up to date before merging"
-4. Add the CI job names to the status checks list
+2. Click **Add rule**, set branch name pattern to `main`
+3. Enable:
+   - ☑ **Require a pull request before merging**
+   - ☑ **Require status checks to pass before merging**
+     - ☑ **Require branches to be up to date before merging**
+     - Search for and add each job name: `build`, `merge-sanity`, `lint`, `test`, `test-rust`, `lint-rust`, `audit-npm`, `audit-rust`
+   - ☑ **Dismiss stale pull request approvals when new commits are pushed**
+4. Click **Save changes**
+
+> **Note:** Status check names must exactly match the `jobs.<id>` keys in `.github/workflows/ci.yml`. If you rename a job, update the branch protection rule accordingly.
 
 ---
 
@@ -193,48 +322,6 @@ Repository maintainers should enable the following branch protection rules on `m
 - **TypeScript**: Follow ESLint rules defined in `.eslintrc.cjs`
 - **Rust**: Follow standard `cargo fmt` and Clippy recommendations
 - **Env Access**: Always use `backend/config.ts` for environment variables, never `process.env` directly in tool code
-
----
-
-## Release Process
-
-Nodal AI uses [Conventional Commits](https://www.conventionalcommits.org/) to automate changelog generation and GitHub Releases.
-
-### How it works
-
-1. **Version tags trigger the release workflow** (`.github/workflows/release.yml`).  
-   Push a tag matching `v<major>.<minor>.<patch>` (or a pre-release like `v1.2.3-rc.1`) to `main`:
-   ```bash
-   git tag v1.2.3
-   git push origin v1.2.3
-   ```
-2. The workflow runs `npm run changelog:update`, which prepends a new section to `CHANGELOG.md` from all conventional commits since the previous tag.
-3. A GitHub Release is created automatically with the extracted changelog section as its body.
-4. The updated `CHANGELOG.md` is committed back to `main` via a `[skip ci]` commit.
-
-### Updating the changelog locally
-
-To preview or manually update the changelog without pushing a tag:
-
-```bash
-npm run changelog:update
-```
-
-This appends new entries to `CHANGELOG.md` in place.  Review the diff and commit it if it looks correct:
-
-```bash
-git add CHANGELOG.md
-git commit -m "chore(release): update CHANGELOG.md"
-```
-
-### Conventional Commits quick reference
-
-| Prefix | Release type | Example |
-|---|---|---|
-| `fix:` | Patch | `fix(agent): handle missing nonce in x402 payload` |
-| `feat:` | Minor | `feat(tools): add SponsoredAccountTool` |
-| `feat!:` or `BREAKING CHANGE:` | Major | `feat!: remove deprecated TaskType aliases` |
-| `chore:`, `docs:`, `test:`, `refactor:` | No release | `docs: update CONTRIBUTING.md` |
 
 ---
 
@@ -255,9 +342,25 @@ To check for vulnerabilities in dependencies:
 
 ---
 
+## Contributor Credit
+
+We credit contributors with [all-contributors](https://allcontributors.org). To add someone, comment on an issue or PR:
+
+```text
+@all-contributors please add @username for code, doc, test
+```
+
+The bot opens a PR that updates `.all-contributorsrc` and the grids in `README.md` and `docs/contributors.md`. See the [contribution types](https://allcontributors.org/docs/en/emoji-key). To rebuild the grids by hand, run `npx all-contributors-cli@6.26.1 generate`.
+
+### Release notes
+
+Every GitHub release lists the merged PRs with their authors, plus a **New Contributors** section for first-time contributors. Sections come from PR labels (see [`.github/release.yml`](.github/release.yml)), so a PR labelled `bug` appears under *Bug fixes*, `enhancement` under *Features*, and so on. Unlabelled PRs appear under *Other changes*; `duplicate`, `invalid` and `wontfix` PRs are left out.
+
+---
+
 ## Code of Conduct
 
-We are committed to providing a welcoming and inclusive environment for all contributors. Please refer to [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md) for our full expectations. In summary:
+We are committed to providing a welcoming and inclusive environment for all contributors. Please:
 - Be respectful and considerate of others
 - Use inclusive language
 - Accept constructive feedback gracefully
@@ -265,10 +368,24 @@ We are committed to providing a welcoming and inclusive environment for all cont
 
 ---
 
+## Reviewing
+
+What reviewers check, how to give feedback and the response-time goals are in
+[docs/community/reviewing.md](docs/community/reviewing.md).
+
+## Triage and labels
+
+How issues are triaged, what each label means, and the stale-issue policy are
+in [docs/community/triage.md](docs/community/triage.md).
+
 ## Questions?
 
-Open an issue on GitHub with the `question` label, and a maintainer will get back to you shortly.
+Ask in [Discussions](https://github.com/Nodal-stellar/Nodal-AI/discussions) under **Q&A**. Share what you built in **Show and tell**, and early ideas in **Ideas**. Use issues for bugs and concrete feature requests.
 
 ---
+- **Build**: Compiles TypeScript with `npm run build`
+- **Lint**: Enforces code style with `npm run lint` and formatting with `npm run format:check`
+- **Test**: Runs the Rust contract tests and the TypeScript suite with `npm run test:all`
+- **Test Rust**: Validates Soroban contracts with `
 
-Thank you for contributing to Nodal AI! 🚀
+/* … truncated 8272 chars — edit only what you need near the top … */

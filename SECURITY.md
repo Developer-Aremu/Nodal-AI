@@ -5,9 +5,24 @@
 | Version | Supported |
 | ------- | --------- |
 | `main`  | ✅ Active security patches |
+| `v1.0.0`| ✅ Current stable release  |
 | `< 1.0` | ❌ No longer supported |
 
 Only the latest commit on `main` receives security patches at this stage of the project. Pin to a specific commit SHA if you need a stable, audited snapshot.
+
+---
+
+## Dependency Vulnerability Policy
+
+Dependency vulnerabilities are checked in CI before changes can merge:
+
+- `npm audit --audit-level=high` fails the `audit-npm` job for High or Critical npm advisories.
+- The optional `snyk` job runs `snyk test --severity-threshold=high` when the `SNYK_TOKEN` repository secret is configured.
+- Rust dependencies are checked with `cargo audit` in the `audit-rust` job.
+- Findings must be remediated by upgrading, replacing, or removing the affected dependency whenever possible.
+- A false positive may be ignored only after maintainer review, with a documented reason and expiry in [`.snyk`](./.snyk). The ignore must be removed when the finding is fixed or the justification expires.
+
+High and Critical findings are not accepted as routine CI noise. If remediation is not immediately available, document the risk, mitigation, owner, and review date in the security discussion before adding a narrowly scoped temporary exception.
 
 ---
 
@@ -15,7 +30,7 @@ Only the latest commit on `main` receives security patches at this stage of the 
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Use [GitHub Private Security Advisories](https://github.com/Dami24-hub/nodal-ai/security/advisories/new) to report vulnerabilities confidentially. This keeps details private until a fix is released.
+Use [GitHub Private Security Advisories](https://github.com/Nodal-stellar/Nodal-AI/security/advisories/new) to report vulnerabilities confidentially. This keeps details private until a fix is released.
 
 ### Response SLA
 
@@ -40,7 +55,7 @@ The following invariants are enforced throughout the codebase. Any contribution 
 All sensitive credentials — `AGENT_SECRET_KEY`, RPC endpoints, asset issuers — are sourced exclusively from environment variables and validated at startup via Zod schemas (`backend/config.ts`). No secrets appear in source code, committed configuration files, or log output.
 
 **Enforcement:**
-- `.env` is `.gitignore`d; `..env` contains only placeholder values.
+- `.env` is `.gitignore`d; `.env.example` contains only placeholder values.
 - Zod validation error messages strip any value matching a Stellar secret-key pattern (`S[A-Z2-7]{55}`) before writing to stderr (`formatValidationErrors` in `backend/config.ts`).
 - CI pipelines must never inject real secret keys into build logs.
 
@@ -62,6 +77,10 @@ Before any x402 payment is triggered, the incoming challenge is validated for:
 **Enforcement:**
 - Validation runs before any keypair access or transaction construction.
 - Challenges failing any check are dropped without triggering a payment.
+
+### 4. AI-Initiated Payments
+
+An LLM, MCP client, or event trigger can only propose a task; spending limits, the destination policy, approvals, and the kill switch are enforced in the agent, not in a prompt. [AI Payment Safety](./docs/guide/ai-safety.md) maps the entry points to their controls, recommends production settings, and lists known limitations. Review it before enabling `MCP_ALLOW_PAYMENTS` or `TRIGGER_ALLOW_PAYMENTS`.
 
 ---
 
@@ -102,6 +121,12 @@ const cfg: AgentConfig = {
 
 ---
 
+## Incident Response
+
+If a key or token leaks, or the agent moves funds it should not, follow the [Incident Response Runbook](./docs/runbooks/incident.md). It lists, in order and with exact commands, how to detect, contain (pause, disable triggers and MCP), rotate keys and tokens, verify the audit log, reconcile spending and communicate.
+
+---
+
 ## Key Rotation (Stellar Agent Keypair)
 
 If `AGENT_SECRET_KEY` is suspected to be compromised or needs rotation for operational reasons, follow this step-by-step procedure. **Stellar's account model requires careful sequencing — a mistake can lock the agent account permanently.**
@@ -119,7 +144,7 @@ If `AGENT_SECRET_KEY` is suspected to be compromised or needs rotation for opera
 Generate a new keypair locally. Do not commit it to version control.
 
 ```bash
-node -e "const { Keypair } = require('js-stellar-sdk'); const kp = Keypair.random(); console.log('Public:', kp.publicKey()); console.log('Secret:', kp.secret());"
+node -e "const { Keypair } = require('@stellar/stellar-sdk'); const kp = Keypair.random(); console.log('Public:', kp.publicKey()); console.log('Secret:', kp.secret());"
 ```
 
 Save the output securely (e.g., in your secrets manager or encrypted note).
@@ -129,7 +154,7 @@ Save the output securely (e.g., in your secrets manager or encrypted note).
 Using the **current** `AGENT_SECRET_KEY`, submit a `setOptions` transaction to add the new public key as an additional signer:
 
 ```typescript
-import { Keypair, TransactionBuilder, Networks, Operation } from 'js-stellar-sdk';
+import { Keypair, TransactionBuilder, Networks, Operation, Horizon, BASE_FEE } from '@stellar/stellar-sdk';
 import { config } from './backend/config';
 
 const server = new Horizon.Server('https://horizon.stellar.org');
@@ -139,7 +164,7 @@ const newPublicKey = 'G...'; // The new keypair's public key
 const account = await server.loadAccount(currentKeypair.publicKey());
 const tx = new TransactionBuilder(account, {
   fee: BASE_FEE,
-  networkPassphrase: Networks.PUBLIC_NETWORK_PASSPHRASE,
+  networkPassphrase: Networks.PUBLIC,
 })
   .addOperation(
     Operation.setOptions({
@@ -174,13 +199,20 @@ Restart any running agent processes so they pick up the new key.
 
 #### Step 4: Verify the New Key Works
 
-Test that the agent can sign transactions with the new key:
+Test that the agent can sign transactions with the new key. This snippet reuses the `server` and `account` from Step 2 (re-create them first if you are running it standalone):
 
 ```typescript
+import { TransactionBuilder, Networks, Operation, Horizon, BASE_FEE } from '@stellar/stellar-sdk';
+import { config } from './backend/config';
+
+// Standalone setup (skip if reusing Step 2's variables):
+// const server = new Horizon.Server('https://horizon.stellar.org');
 const newKeypair = config.agentKeypair();
+// const account = await server.loadAccount(newKeypair.publicKey());
+
 const testTx = new TransactionBuilder(account, {
   fee: BASE_FEE,
-  networkPassphrase: Networks.PUBLIC_NETWORK_PASSPHRASE,
+  networkPassphrase: Networks.PUBLIC,
 })
   .addOperation(Operation.bumpSequence({ bumpTo: account.sequenceNumber() }))
   .setTimeout(180)
@@ -193,14 +225,18 @@ console.log('✅ New key can sign transactions:', result.id);
 
 #### Step 5: Remove the Old Key as a Signer
 
-Once the new key is confirmed working and the old key is no longer needed, remove it from the signers list:
+Once the new key is confirmed working and the old key is no longer needed, remove it from the signers list. This snippet also reuses the `server` and `account` from Step 2:
 
 ```typescript
+import { TransactionBuilder, Networks, Operation, Horizon, BASE_FEE } from '@stellar/stellar-sdk';
+import { config } from './backend/config';
+
 const oldPublicKey = '...'; // The old keypair's public key
+const newKeypair = config.agentKeypair();
 
 const tx = new TransactionBuilder(account, {
   fee: BASE_FEE,
-  networkPassphrase: Networks.PUBLIC_NETWORK_PASSPHRASE,
+  networkPassphrase: Networks.PUBLIC,
 })
   .addOperation(
     Operation.setOptions({
@@ -223,35 +259,3 @@ console.log('✅ Old signer removed:', txResult.id);
 ⚠️ **Do not remove the old key until the new key is confirmed working.** If you remove the old key before verifying the new one works, the account will have no active signers and become permanently inaccessible.
 
 ⚠️ **Do not update `AGENT_SECRET_KEY` in production until the new signer is confirmed on-chain.** Mismatched signers and active keys will cause transaction signing failures.
-
-⚠️ **Keep a secure offline backup of the old key** until you are certain it is no longer needed, in case recovery is necessary.
-
----
-
-## Additional Hardening Notes
-
-- **Mainnet spending cap:** `AGENT_SPENDING_LIMIT` is rejected at startup if it exceeds `10,000` on `mainnet`, preventing runaway agent spend.
-- **Exponential back-off:** All RPC calls use retry logic with jitter to reduce the attack surface of timing-based denial-of-service against the agent.
-- **Dependency pinning:** Keep `package.json` dependencies pinned to exact versions and audit regularly with `npm audit`.
-
----
-
-## Known Limitations
-
-Users should be aware of the following limitations when deploying Nodal AI:
-
-### 1. In-Memory Nonce Store
-
-The x402 nonce store is in-memory and not persisted to disk. If the agent process restarts, previously-seen nonces are cleared. This creates a window where replayed x402 challenges could be accepted until the agent is re-initialized with fresh state. See [#207](https://github.com/Nodal-stellar/Nodal-AI/issues/207) for persistent nonce store implementation.
-
-### 2. Soroban Simulation Disabled for Payment Estimates
-
-`StellarPaymentTool` does not use Soroban simulation to estimate transaction fees. Fee estimates are calculated as base-fee only, without accounting for transaction complexity or network congestion. Production deployments should verify fee estimates through a secondary mechanism or use a higher fee buffer.
-
-### 3. AWS Secret Fetch Pattern
-
-`config.ts` uses `execSync` to fetch `AGENT_SECRET_KEY` from AWS Secrets Manager. This pattern has inherent security risks including exposing command output in error logs and blocking the event loop during secret retrieval. See [#210](https://github.com/Nodal-stellar/Nodal-AI/issues/210) for a planned non-blocking alternative.
-
-### 4. Webhook Delivery Retry Limits
-
-Webhook delivery has no retry mechanism for non-2xx responses beyond the initial `withRetry` attempts configured in the deployment. If a webhook consumer is temporarily unavailable, events may be silently dropped without re-queueing or manual intervention capability.

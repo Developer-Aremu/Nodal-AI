@@ -3,34 +3,34 @@
  * Place, update, or delete a manage-sell offer on the Stellar DEX.
  */
 
+import { TransactionBuilder, Operation, Asset, BASE_FEE, xdr } from '@stellar/stellar-sdk';
+import { z } from 'zod';
+import { NotFoundError } from '@stellar/stellar-sdk';
+import { config } from '../config';
+import { createAgentSigner, Signer } from '../signer';
+import { ValidationError } from '../errors';
 import {
-  Keypair,
-  TransactionBuilder,
-  Operation,
-  Asset,
-  BASE_FEE,
-  xdr,
-} from "@stellar/stellar-sdk";
-import { z } from "zod";
-import { NotFoundError } from "@stellar/stellar-sdk";
-import { config } from "../config";
-import { ValidationError } from "../errors";
-import { horizonServer, loadAccount, resolveNetworkPassphrase, submitTransaction } from "../rpc_client";
-import { SOROBAN_TX_TIMEOUT } from "./SorobanInvokeTool";
-import { SubmitResultSchema } from "./StellarPaymentTool";
+  DEFAULT_IS_RETRYABLE,
+  horizonServer,
+  loadAccount,
+  resolveNetworkPassphrase,
+  submitTransaction,
+  withRetry,
+} from '../rpc_client';
+import { withBackoffGuard } from '../network';
+import { SOROBAN_TX_TIMEOUT } from './SorobanInvokeTool';
+import { SubmitResultSchema } from './StellarPaymentTool';
+import { tryToStroops } from '../utils/amount';
 
 /**
  * Extract offer ID from the transaction result XDR.
  * For manageSellOffer create operations, the result contains the offerID.
  */
-function extractOfferIdFromTxResult(
-  resultXdr: string,
-  action: string
-): string | null {
-  if (action !== "create") return null;
+function extractOfferIdFromTxResult(resultXdr: string, action: string): string | null {
+  if (action !== 'create') return null;
 
   try {
-    const txResult = xdr.TransactionResult.fromXDR(resultXdr, "base64");
+    const txResult = xdr.TransactionResult.fromXDR(resultXdr, 'base64');
     const result = txResult.result();
     if (result.switch() !== xdr.TransactionResultCode.txSuccess()) return null;
 
@@ -77,22 +77,25 @@ const AssetSchema = z.object({
 
 export const DexOfferInputSchema = z
   .object({
-    action: z.enum(["create", "update", "delete"]),
+    action: z.enum(['create', 'update', 'delete']),
     selling: AssetSchema,
     buying: AssetSchema,
     amount: z
       .string()
-      .regex(/^(?!0(\.0+)?$)\d+(\.\d{1,7})?$/, "Amount must be a valid Stellar decimal")
-      .refine((v) => parseFloat(v) > 0, "Amount must be greater than zero"),
-    price: z.string().regex(/^\d+(\.\d+)?$/, "Price must be a positive decimal"),
+      .regex(/^(?!0(\.0+)?$)\d+(\.\d{1,7})?$/, 'Amount must be a valid Stellar decimal')
+      .refine((v) => {
+        const s = tryToStroops(v);
+        return s !== null && s > 0n;
+      }, 'Amount must be greater than zero'),
+    price: z.string().regex(/^\d+(\.\d+)?$/, 'Price must be a positive decimal'),
     offerId: z.union([z.string(), z.number()]).optional(),
   })
   .superRefine((data, ctx) => {
-    if ((data.action === "update" || data.action === "delete") && data.offerId == null) {
+    if ((data.action === 'update' || data.action === 'delete') && data.offerId == null) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "offerId is required for update and delete actions",
-        path: ["offerId"],
+        message: 'offerId is required for update and delete actions',
+        path: ['offerId'],
       });
     }
   });
@@ -102,12 +105,19 @@ export type DexOfferInput = z.infer<typeof DexOfferInputSchema>;
 // ─── Helper ───────────────────────────────────────────────────────────────────
 
 function resolveAsset(a: { code: string; issuer?: string | undefined }): Asset {
-  return a.code === "XLM" ? Asset.native() : new Asset(a.code, a.issuer!);
+  return a.code === 'XLM' ? Asset.native() : new Asset(a.code, a.issuer!);
 }
 
 async function verifyOfferExists(offerId: string): Promise<void> {
   try {
-    await horizonServer.offers().offer(offerId).call();
+    await withBackoffGuard(() =>
+      withRetry(
+        () => horizonServer.offers().offer(offerId).call(),
+        config.MAX_RETRIES,
+        config.RETRY_DELAY_MS,
+        (err) => !(err instanceof NotFoundError) && DEFAULT_IS_RETRYABLE(err)
+      )
+    );
   } catch (err) {
     if (err instanceof NotFoundError) {
       throw new ValidationError(`Offer ${offerId} not found on Stellar network`);
@@ -119,16 +129,16 @@ async function verifyOfferExists(offerId: string): Promise<void> {
 // ─── Tool ─────────────────────────────────────────────────────────────────────
 
 export class DexOfferTool {
-  private keypair: Keypair;
+  private signer: Signer;
   private networkPassphrase: string;
 
-  constructor(secretKey: string = config.agentKeypair().secret()) {
-    this.keypair = Keypair.fromSecret(secretKey);
+  constructor(signer: Signer = createAgentSigner()) {
+    this.signer = signer;
     this.networkPassphrase = resolveNetworkPassphrase(config.STELLAR_NETWORK);
   }
 
   get publicKey(): string {
-    return this.keypair.publicKey();
+    return this.signer.publicKey();
   }
 
   async execute(rawInput: unknown): Promise<{ txHash: string; ledger: number; offerId: string }> {
@@ -138,14 +148,14 @@ export class DexOfferTool {
     const buying = resolveAsset(input.buying);
 
     // For delete: amount must be "0" regardless of the validated input amount
-    const offerAmount = input.action === "delete" ? "0" : input.amount;
-    const offerId = input.offerId != null ? String(input.offerId) : "0";
+    const offerAmount = input.action === 'delete' ? '0' : input.amount;
+    const offerId = input.offerId != null ? String(input.offerId) : '0';
 
-    if (input.action === "update" || input.action === "delete") {
+    if (input.action === 'update' || input.action === 'delete') {
       await verifyOfferExists(offerId);
     }
 
-    const sourceAccount = await loadAccount(this.keypair.publicKey());
+    const sourceAccount = await loadAccount(this.signer.publicKey());
 
     const tx = new TransactionBuilder(sourceAccount, {
       fee: BASE_FEE,
@@ -163,7 +173,7 @@ export class DexOfferTool {
       .setTimeout(SOROBAN_TX_TIMEOUT)
       .build();
 
-    tx.sign(this.keypair);
+    this.signer.signTransaction(tx);
 
     const submitResult = await submitTransaction(tx);
     const result = SubmitResultSchema.parse(submitResult);
@@ -171,7 +181,7 @@ export class DexOfferTool {
     // For create actions, extract the network-assigned offerId from the transaction result.
     // For update/delete actions, return the input offerId.
     let finalOfferId = offerId;
-    if (input.action === "create" && "result_xdr" in submitResult) {
+    if (input.action === 'create' && 'result_xdr' in submitResult) {
       const extractedOfferId = extractOfferIdFromTxResult(
         (submitResult as { result_xdr: string }).result_xdr,
         input.action

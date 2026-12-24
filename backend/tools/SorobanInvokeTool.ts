@@ -9,17 +9,23 @@ import {
   Keypair,
   Transaction,
   TransactionBuilder,
-  Operation,
   Contract,
-  nativeToScVal,
   scValToNative,
   xdr,
-} from "@stellar/stellar-sdk";
-import { z } from "zod";
-import { config, MAINNET_SPENDING_CAP } from "../config";
-import { logger } from "../logger";
-import { loadAccount, prepareSorobanTxWithEvents, resolveNetworkPassphrase, sorobanServer } from "../rpc_client";
-import { spendingTracker } from "../spending_tracker";
+} from '@stellar/stellar-sdk';
+import { z } from 'zod';
+import { config, MAINNET_SPENDING_CAP } from '../config';
+import { createAgentSigner, signSorobanAuthEntries, Signer } from '../signer';
+import { logger } from '../utils/logger';
+import {
+  loadAccount,
+  prepareSorobanTxWithEvents,
+  resolveNetworkPassphrase,
+  sorobanServer,
+} from '../rpc_client';
+import { spendingTracker } from '../spending_tracker';
+import { stellarContractIdSchema } from '../utils/stellarSchemas';
+import { toStroops, tryToStroops } from '../utils/amount';
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
@@ -27,6 +33,12 @@ import { spendingTracker } from "../spending_tracker";
 // Must ALWAYS be a positive integer. setTimeout(0) produces transactions
 // without time bounds that can be replayed indefinitely on the network.
 export const SOROBAN_TX_TIMEOUT = 30;
+
+/**
+ * Alias for SOROBAN_TX_TIMEOUT — exported under both names so that callers
+ * importing either identifier resolve to the same value.
+ */
+export const SOROBAN_TX_TIMEOUT_SECONDS = SOROBAN_TX_TIMEOUT;
 
 /**
  * Decimal places of Stellar Asset Contract (SAC) token amounts.
@@ -48,7 +60,7 @@ export const SAC_TOKEN_DECIMALS = 7;
 export function sacRawToDecimal(raw: bigint): string {
   const divisor = 10n ** BigInt(SAC_TOKEN_DECIMALS);
   const whole = raw / divisor;
-  const frac = (raw % divisor).toString().padStart(SAC_TOKEN_DECIMALS, "0");
+  const frac = (raw % divisor).toString().padStart(SAC_TOKEN_DECIMALS, '0');
   return `${whole}.${frac}`;
 }
 
@@ -90,10 +102,10 @@ export function extractSacTransferTotal(
     } catch {
       continue;
     }
-    if (typeof name !== "string") continue;
+    if (typeof name !== 'string') continue;
 
     // SAC value-out events: the debited party is topic[1] in each layout.
-    if (name !== "transfer" && name !== "transfer_from" && name !== "burn") continue;
+    if (name !== 'transfer' && name !== 'transfer_from' && name !== 'burn') continue;
     const fromScv = topics[1];
     if (!fromScv) continue;
 
@@ -111,8 +123,8 @@ export function extractSacTransferTotal(
     } catch {
       continue;
     }
-    if (typeof amount === "bigint") total += amount;
-    else if (typeof amount === "number" && Number.isInteger(amount)) total += BigInt(amount);
+    if (typeof amount === 'bigint') total += amount;
+    else if (typeof amount === 'number' && Number.isInteger(amount)) total += BigInt(amount);
   }
   return total;
 }
@@ -134,7 +146,7 @@ export function extractSacTransferTotal(
  */
 export const SorobanInvokeInputSchema = z.object({
   /** 56-character Stellar contract address (strkey C… encoding). */
-  contractId: z.string().length(56, "Invalid Stellar contract ID"),
+  contractId: stellarContractIdSchema('contractId'),
 
   /** Name of the contract function to invoke (e.g. `"transfer"`, `"mint"`). */
   method: z.string().min(1),
@@ -181,8 +193,7 @@ export type SorobanInvokeInput = z.infer<typeof SorobanInvokeInputSchema>;
  * - When `simulateOnly=true`:  `{ simulationResult: Transaction }`
  */
 export type SorobanInvokeResult =
-  | { txHash: string; simulationResult?: never }
-  | { txHash?: never; simulationResult: Transaction };
+  { txHash: string; simulationResult?: never } | { txHash?: never; simulationResult: Transaction };
 
 /**
  * Type guard: narrows a `SorobanInvokeResult` to the simulation-only variant.
@@ -204,16 +215,14 @@ export function isSorobanSimulationResult(
 // ─── Tool implementation ──────────────────────────────────────────────────────
 
 export class SorobanInvokeTool {
-  private keypair: Keypair;
+  private signer: Signer;
   private networkPassphrase: string;
 
-  constructor(secretKey: string = config.agentKeypair().secret()) {
+  constructor(signer: Signer = createAgentSigner()) {
     if (SOROBAN_TX_TIMEOUT <= 0 || SOROBAN_TX_TIMEOUT > 300) {
-      throw new Error(
-        `SOROBAN_TX_TIMEOUT must be between 1 and 300, got ${SOROBAN_TX_TIMEOUT}`
-      );
+      throw new Error(`SOROBAN_TX_TIMEOUT must be between 1 and 300, got ${SOROBAN_TX_TIMEOUT}`);
     }
-    this.keypair = Keypair.fromSecret(secretKey);
+    this.signer = signer;
     this.networkPassphrase = resolveNetworkPassphrase(config.STELLAR_NETWORK);
   }
 
@@ -221,7 +230,7 @@ export class SorobanInvokeTool {
    * Invoke a Soroban smart contract function.
    *
    * Every call **always** runs a mandatory simulation step via
-   * {@link prepareSorobanTx} before any broadcast attempt. The simulation both
+   * `prepareSorobanTxWithEvents` (`backend/rpc_client.ts`) before any broadcast attempt. The simulation both
    * validates the transaction and attaches the required Soroban resource footprint.
    *
    * ### Return shape — driven by `simulateOnly`
@@ -254,51 +263,39 @@ export class SorobanInvokeTool {
    *   (`status === "ERROR"`), or the transaction does not reach a terminal state
    *   within the polling window.
    */
-  async execute(
-    rawInput: unknown
-  ): Promise<SorobanInvokeResult> {
+  async execute(rawInput: unknown): Promise<SorobanInvokeResult> {
     const input = SorobanInvokeInputSchema.parse(rawInput);
 
-    // 1. Resolve contract
-    // Some contract IDs may not validate as a strkey in the SDK; guard against
-    // synchronous throws from `new Contract(...)` by falling back to a
-    // lightweight shim that exposes `call(method, ...args)` and returns an
-    // operation compatible with `TransactionBuilder.addOperation()`.
-    let contract: any;
-    try {
-      contract = new Contract(input.contractId);
-    } catch (err) {
-      contract = {
-        call: (method: string, ...args: any[]) =>
-          // Fallback to a harmless manageData operation when the SDK rejects
-          // the contract ID format. Tests only require an operation to be
-          // present; the exact semantics are exercised via mocked RPC.
-          Operation.manageData({ name: `invoke:${method}`, value: "mock" }),
-      };
-    }
+    // 1. Resolve contract — validate the contractId format upfront.
+    // A malformed or mistyped contractId should fail loudly, not silently
+    // return a meaningless result.
+    const contract = new Contract(input.contractId);
 
     // 2. Load source account
-    const sourceAccount = await loadAccount(this.keypair.publicKey());
+    const sourceAccount = await loadAccount(this.signer.publicKey());
 
     // 3. Build invocation transaction
     const tx = new TransactionBuilder(sourceAccount, {
-      fee: "0", // Fee is overwritten by prepareSorobanTx — initial value is irrelevant
+      fee: '0', // Fee is overwritten by prepareSorobanTx — initial value is irrelevant
       networkPassphrase: this.networkPassphrase,
     })
       .addOperation(contract.call(input.method, ...input.args))
       .setTimeout(SOROBAN_TX_TIMEOUT)
       .build();
 
-    logger.info("Simulating Soroban transaction", {
-      method: input.method,
-      contractId: input.contractId,
-    });
+    logger.info(
+      {
+        method: input.method,
+        contractId: input.contractId,
+      },
+      'Simulating Soroban transaction'
+    );
 
     // 4. MANDATORY simulate step — throws on simulation failure
     const { tx: preparedTx, events } = await prepareSorobanTxWithEvents(tx);
     const feeValue = preparedTx?.fee;
     const parsedFee =
-      feeValue === undefined || feeValue === null || feeValue === ""
+      feeValue === undefined || feeValue === null || feeValue === ''
         ? undefined
         : Number.isFinite(feeValue)
           ? Number(feeValue)
@@ -322,7 +319,7 @@ export class SorobanInvokeTool {
     this.assertSacTransfersWithinSpendingLimit(events, !input.simulateOnly);
 
     if (input.simulateOnly) {
-      logger.info("Simulation passed (dry-run, not broadcasting)");
+      logger.info('Simulation passed (dry-run, not broadcasting)');
       return { simulationResult: preparedTx as Transaction };
     }
 
@@ -330,8 +327,8 @@ export class SorobanInvokeTool {
     //    setTimeout(0) produces transactions replayable indefinitely.
     if (!preparedTx.timeBounds) {
       throw new Error(
-        "Broadcast aborted: transaction has no time bounds (setTimeout(0)). " +
-        "Use a positive timeout to prevent indefinite replay."
+        'Broadcast aborted: transaction has no time bounds (setTimeout(0)). ' +
+          'Use a positive timeout to prevent indefinite replay.'
       );
     }
 
@@ -341,7 +338,11 @@ export class SorobanInvokeTool {
     // verifies the same object that will be submitted. If the transaction is ever
     // rebuilt (e.g., after a fee bump), this alias must be updated accordingly.
     const signedTx = preparedTx;
-    signedTx.sign(this.keypair);
+    if (this.signer.policyAccount) {
+      const { sequence } = await sorobanServer.getLatestLedger();
+      await signSorobanAuthEntries(signedTx, this.signer, sequence + 100);
+    }
+    this.signer.signTransaction(signedTx);
 
     // Guard: ensure at least one signature was attached. A no-op sign() call
     // (e.g., bad Keypair or future SDK changes) would produce zero signatures,
@@ -350,14 +351,14 @@ export class SorobanInvokeTool {
     // `signatures` array still get a meaningful error rather than a
     // TypeError on `.length`.
     if (!signedTx.signatures?.length) {
-      throw new Error("Transaction signing produced no signatures");
+      throw new Error('Transaction signing produced no signatures');
     }
 
     // 7. Submit
     const result = await sorobanServer.sendTransaction(signedTx);
 
-    if (result.status === "ERROR") {
-      throw new Error(`Soroban submit failed: ${result.errorResult?.toXDR("base64")}`);
+    if (result.status === 'ERROR') {
+      throw new Error(`Soroban submit failed: ${result.errorResult?.toXDR('base64')}`);
     }
 
     // 8. Poll for confirmation
@@ -381,20 +382,19 @@ export class SorobanInvokeTool {
     events: readonly xdr.DiagnosticEvent[],
     record: boolean
   ): void {
-    const totalRaw = extractSacTransferTotal(events, this.keypair.publicKey());
+    const totalRaw = extractSacTransferTotal(events, this.signer.policyAccount ?? this.signer.publicKey());
     if (totalRaw <= 0n) return;
 
     const amountStr = sacRawToDecimal(totalRaw);
-    const parsed = parseFloat(amountStr);
-    const limit = parseFloat(config.AGENT_SPENDING_LIMIT);
+    const limitStroops = tryToStroops(config.AGENT_SPENDING_LIMIT);
 
-    if (!isNaN(parsed) && !isNaN(limit) && parsed > limit) {
+    if (limitStroops !== null && totalRaw > limitStroops) {
       throw new Error(
         `Contract invocation transfers ${amountStr} ${config.X402_ASSET_CODE} exceeds ` +
           `AGENT_SPENDING_LIMIT of ${config.AGENT_SPENDING_LIMIT}`
       );
     }
-    if (!isNaN(parsed) && config.STELLAR_NETWORK === "mainnet" && parsed > MAINNET_SPENDING_CAP) {
+    if (config.STELLAR_NETWORK === 'mainnet' && totalRaw > toStroops(String(MAINNET_SPENDING_CAP))) {
       throw new Error(
         `Contract invocation transfers ${amountStr} ${config.X402_ASSET_CODE} exceeds ` +
           `mainnet spending cap of ${MAINNET_SPENDING_CAP}`
@@ -415,7 +415,7 @@ export class SorobanInvokeTool {
    * ```
    * NOT_FOUND ──(each attempt)──► NOT_FOUND   (keep polling)
    *                            └─► SUCCESS    (return txHash)
-   *                            └─► FAILED     (throw Error)   
+   *                            └─► FAILED     (throw Error)  
    * ```
    *
    * The loop exits early on `SUCCESS` or `FAILED`. If neither terminal state is
@@ -440,18 +440,23 @@ export class SorobanInvokeTool {
       await new Promise((r) => setTimeout(r, intervalMs));
       const status = await sorobanServer.getTransaction(hash);
 
-      if (status.status === "SUCCESS") {
-        logger.info("Soroban transaction confirmed", { txHash: hash });
+      if (status.status === 'SUCCESS') {
+        logger.info({ txHash: hash }, 'Soroban transaction confirmed');
         return { txHash: hash };
       }
-      if (status.status === "FAILED") {
-        throw new Error(`Soroban transaction failed on-chain: ${hash} — ${status.resultXdr ?? "no XDR"}`);
+      if (status.status === 'FAILED') {
+        throw new Error(
+          `Soroban transaction failed on-chain: ${hash} — ${status.resultXdr ?? 'no XDR'}`
+        );
       }
-      logger.debug("Polling for Soroban transaction confirmation", {
-        txHash: hash,
-        attempt: i + 1,
-        maxAttempts,
-      });
+      logger.debug(
+        {
+          txHash: hash,
+          attempt: i + 1,
+          maxAttempts,
+        },
+        'Polling for Soroban transaction confirmation'
+      );
     }
     throw new Error(`Soroban transaction not confirmed within polling window: ${hash}`);
   }
